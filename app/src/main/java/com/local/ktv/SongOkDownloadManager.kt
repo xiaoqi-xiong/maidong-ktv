@@ -255,11 +255,9 @@ object SongOkDownloadManager {
                 throw MediaBusy()
             }
             if(code != 206) {
-                val detail = connection.errorStream?.use { input ->
-                    val data = ByteArray(512); val count = input.read(data)
-                    if (count > 0) String(data, 0, count, Charsets.UTF_8) else ""
-                }.orEmpty()
-                throw MediaHttpException(code, if (detail.contains("expired", true)) "URL expired" else connection.responseMessage.orEmpty())
+                val expired = code == 403 && (MediaErrorSignal.isExpired(connection.responseMessage) ||
+                    MediaErrorSignal.readExpired(connection.errorStream))
+                throw MediaHttpException(code, expired)
             }
             val readStarted = System.nanoTime()
             val range=MediaRangeProtocol.parse(connection.getHeaderField("Content-Range"),start)
@@ -415,7 +413,8 @@ object SongOkDownloadManager {
         job.callbacks.forEach { it.onDownloadComplete(song, checkNotNull(song.path)) }
     }
 
-    private class MediaHttpException(val code: Int, val detail: String): IOException("媒体服务器 HTTP $code: $detail")
+    private class MediaHttpException(val code: Int, val expired: Boolean):
+        IOException(if (expired) "媒体链接已过期（HTTP $code）" else "媒体服务器返回 HTTP $code")
     private fun fetch(song: Song, job: Job) {
         rangeBudget.song(job, { job.cancelled.get() }, { playingId == key(song) }) {
             fetchMedia(song, job)
@@ -482,7 +481,7 @@ object SongOkDownloadManager {
             mediaTotal=result.total
             return result
         }
-        // 分片地址过期时也要保留其他下载任务的队列。
+        // 分片地址过期时也要保留其他下载任务的队列。只恢复明确过期，普通 403 直接停止并保留断点。
         val recovery = IgebaDownloadRecovery(
             notifyOrder = { notifyOrder() },
             refreshAddress = { address = resolveAddress() },
@@ -491,30 +490,32 @@ object SongOkDownloadManager {
                 IgebaAccount.relogin(downloadSession)
                 android.util.Log.i("SongOkDownload", "已恢复当前账号登录，重新获取歌曲地址")
             },
+            cancelled = { job.cancelled.get() || attemptStopped.get() },
         )
-        fun refresh(error: MediaHttpException) {
-            if (job.cancelled.get()) throw IOException("下载已暂停")
-            if (!recovery.recover(error.code, error.detail)) throw error
+        fun recoverFrom(error: MediaHttpException, seen: Int): Boolean {
+            if (job.cancelled.get() || attemptStopped.get()) throw IOException("下载已暂停")
+            if (error.code == 403) android.util.Log.w("SongOkDownload",
+                "媒体 HTTP 403 expired=${error.expired} 第${recovery.generation}代地址")
+            return recovery.recover(error.code, error.expired, seen)
         }
         fun retryExpired(request: () -> Block): Block {
             while (true) {
+                val seen = recovery.generation
                 try { return request() }
-                catch (error: MediaHttpException) { refresh(error) }
+                catch (error: MediaHttpException) { recoverFrom(error, seen) }
             }
         }
         val initialProbe=retryExpired { probe() }
         fun read(start: Long, stopExclusive: Long, reportRange: Boolean = false): Block {
             while (true) {
-                val snapshot = synchronized(addressLock) { address.url to exclusive }
+                val (url, single, seen) = synchronized(addressLock) { Triple(address.url, exclusive, recovery.generation) }
                 try {
-                    return block(snapshot.first, start,
-                        MediaRangeProtocol.wireEnd(stopExclusive, snapshot.second), job, reportRange, attemptStopped)
+                    return block(url, start,
+                        MediaRangeProtocol.wireEnd(stopExclusive, single), job, reportRange, attemptStopped)
                 } catch (error: MediaHttpException) {
+                    // 同一代地址上并发过期只刷新一次；其他分片直接用新地址重试，不消耗恢复次数。
                     synchronized(addressLock) {
-                        if (snapshot.first == address.url) {
-                            refresh(error)
-                            retryExpired { probe() }
-                        }
+                        if (recoverFrom(error, seen)) retryExpired { probe() }
                     }
                 }
             }

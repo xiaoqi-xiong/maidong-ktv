@@ -4,7 +4,7 @@ import java.io.File
 
 /** 解析当前进程可见的挂载点，不根据 FAT32/NTFS/exFAT 设置文件系统白名单。 */
 internal object UsbMountDiscovery {
-    const val SONG_DIRECTORY = "maidongktv/video/cloud-song"
+    val SONG_DIRECTORY = if (AppPaths.isTestApp) "maidongktv-qa/video/cloud-song" else "maidongktv/video/cloud-song"
     fun songDirectory(root: File): File {
         val canonicalRoot = root.canonicalFile
         val folder = File(canonicalRoot, SONG_DIRECTORY).canonicalFile

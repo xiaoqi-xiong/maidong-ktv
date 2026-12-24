@@ -543,7 +543,7 @@ class MainActivity : AppCompatActivity() {
         updateMobileQrOverlay()
         main.postDelayed(remoteNetworkMonitor, 5000)
         main.post(lyricTicker)
-        main.postDelayed({ checkAppUpdate(false) }, 2500L)
+        if (!AppPaths.isTestApp) main.postDelayed({ checkAppUpdate(false) }, 2500L)
     }
 
     private fun initializeDatabase() {
@@ -643,7 +643,8 @@ class MainActivity : AppCompatActivity() {
         showDatabaseLoading(true, "正在检查 YC 曲库更新…", null)
         library.onCatalogProgress = ::showYcCatalogProgress
         io.execute {
-            val ok = runCatching { catalog.refresh() }.getOrDefault(false)
+            val result = runCatching { catalog.refresh() }
+            val ok = result.getOrDefault(false)
             val count = if (ok) catalog.songCount() else 0
             main.post {
                 if (isFinishing || isDestroyed) return@post
@@ -651,7 +652,8 @@ class MainActivity : AppCompatActivity() {
                 databaseBootstrapRunning = false
                 showDatabaseLoading(false, "", null)
                 if (!ok) {
-                    toast("YC 曲库更新失败，请检查网络")
+                    toast((result.exceptionOrNull() as? YcIndexLoadException)?.userMessage
+                        ?: "YC 曲库更新失败，请检查登录状态和网络")
                     showSettingsSection(1, false)
                     return@post
                 }
@@ -804,6 +806,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkAppUpdate(manual: Boolean) {
+        if (AppPaths.isTestApp) {
+            if (manual) toast("独立测试版请手动安装更新")
+            return
+        }
         if (updateCheckStarted) return
         updateCheckStarted = true
         if (manual) toast("正在检查更新...")
@@ -997,7 +1003,7 @@ class MainActivity : AppCompatActivity() {
         nav!!.setPadding(dp(10), dp(10), dp(10), dp(10))
         navScroll.addView(nav, FrameLayout.LayoutParams(-1, -2))
 
-        val brand = label("麦动", 26, GOLD)
+        val brand = label(getString(R.string.app_name), if (AppPaths.isTestApp) 20 else 26, GOLD)
         brand.setGravity(Gravity.CENTER)
         nav!!.addView(brand, LinearLayout.LayoutParams(-1, dp(64)))
         // 导航项(图标 + 文字),选中态由 selectNav() 维护
@@ -1827,7 +1833,7 @@ class MainActivity : AppCompatActivity() {
         panel.addView(sectionTitle("本地导入"))
         panel.addView(
             label(
-                "请把歌曲放入 /sdcard/MaidongKTV/import、/sdcard/MaidongKTV/songs、U盘/KTV 或 U盘/songs，支持 mp4/mkv/avi/mp3/flac/wav。",
+                "请把歌曲放入 ${AppPaths.importDir}、${AppPaths.songsDir}、U盘/KTV 或 U盘/songs，支持 mp4/mkv/avi/mp3/flac/wav。",
                 20,
                 Color.LTGRAY
             )
@@ -2108,7 +2114,7 @@ class MainActivity : AppCompatActivity() {
             7 -> {
                 // 关于
                 addSettingsTitle(content, "关于")
-                addSettingsItem(content, "应用名称", "麦动", null)
+                addSettingsItem(content, "应用名称", getString(R.string.app_name), null)
                 addSettingsItem(content, "版本号", "1.0.0", null)
                 addSettingsItem(
                     content,
@@ -3121,7 +3127,7 @@ class MainActivity : AppCompatActivity() {
         val adapter = tvAdapter()
         val apks = localApks()
         for (apk in apks) adapter.add(apk.getName() + "    " + formatSize(apk.length()))
-        if (adapter.isEmpty()) adapter.add("暂无 APK，请放入 /sdcard/MaidongKTV/apps 或 U盘/apps")
+        if (adapter.isEmpty()) adapter.add("暂无 APK，请放入 ${AppPaths.appsDir} 或 U盘/apps")
         list.setAdapter(adapter)
         list.setOnItemClickListener(OnItemClickListener { p: AdapterView<*>?, v: View?, pos: Int, id: Long ->
             if (pos >= 0 && pos < apks.size) installApk(apks.get(pos))
@@ -4081,7 +4087,7 @@ class MainActivity : AppCompatActivity() {
         content!!.addView(left, LinearLayout.LayoutParams(dp(300), -1))
         left.addView(sectionTitle("影片操作"))
         left.addView(button("扫描影片目录", View.OnClickListener { v: View? -> showLocalMovies() }))
-        left.addView(label("目录：/sdcard/MaidongKTV/movies 或 U盘/movies", 18, Color.LTGRAY))
+        left.addView(label("目录：${AppPaths.moviesDir} 或 U盘/movies", 18, Color.LTGRAY))
 
         val right = panel()
         content!!.addView(right, LinearLayout.LayoutParams(0, -1, 1f))
@@ -8431,8 +8437,8 @@ class MainActivity : AppCompatActivity() {
             SettingsEntry(
                 R.drawable.ott_ic_data_upgrade,
                 "应用更新",
-                "当前版本 ${BuildConfig.VERSION_NAME}，更新来源：Gitee Release",
-                "检查更新",
+                if (AppPaths.isTestApp) "独立测试版 ${BuildConfig.VERSION_NAME}" else "当前版本 ${BuildConfig.VERSION_NAME}，更新来源：Gitee Release",
+                if (AppPaths.isTestApp) "更新说明" else "检查更新",
             ) { checkAppUpdate(true) },
             SettingsEntry(R.drawable.ott_ic_about_us, "关于", actionText = "查看") { showAboutDialog() },
         )
@@ -8544,11 +8550,12 @@ class MainActivity : AppCompatActivity() {
         showDatabaseLoading(true, "正在切换曲库...", null)
         io.execute {
             val needsLogin = yc && !YcAccount.tryAutoLogin(applicationContext)
-            val opened = if (needsLogin) null else runCatching {
+            val result = if (needsLogin) null else runCatching {
                 if (!yc) CatalogAssets.install()
                 check(candidate.open()) { "未找到可用曲库" }
                 candidate.songCount()
-            }.onFailure { Log.e(TAG, "切换曲库失败", it) }.getOrNull()
+            }.onFailure { Log.e(TAG, "切换曲库失败：${it.javaClass.simpleName}") }
+            val opened = result?.getOrNull()
             main.post {
                 if (isFinishing || isDestroyed) {
                     candidate.close()
@@ -8560,7 +8567,8 @@ class MainActivity : AppCompatActivity() {
                 if (opened == null) {
                     candidate.close()
                     if (needsLogin) showYcAccountDialog(afterLogin = { applyCatalogSource(source) })
-                    else toast("曲库加载失败，请检查网络后重试")
+                    else toast((result?.exceptionOrNull() as? YcIndexLoadException)?.userMessage
+                        ?: "曲库加载失败，已保留原曲库，请稍后重试")
                     return@post
                 }
                 val previous = library.activateCatalog(source, candidate)
@@ -8651,19 +8659,18 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     if (library.catalogSource == SongLibrary.CATALOG_SOURCE_YC) updateYcCatalog() else updateIgebaCatalog()
                 },
-                SettingsEntry(R.drawable.ott_ic_data_setting,
-                    if (store.downloadToOpenList) "网盘加歌" else "U盘加歌",
-                    if (store.downloadToOpenList) "扫描网盘歌曲目录并加入曲库检索" else "扫描 maidongktv 歌曲保存目录",
-                    "立即加歌") {
-                    if (store.downloadToOpenList) {
-                        if (openListBrowser.config().server.isBlank()) openListBrowser.show()
-                        else refreshLibraryImpl(Runnable {
-                            synchronized(browsePageCache) { browsePageCache.clear() }
-                            synchronized(browseCountCache) { browseCountCache.clear() }
-                            showSettingsSection(1, false)
-                            if (library.openListScanError == null) toast("网盘歌曲已加入曲库，可直接检索")
-                        }, true)
-                    } else chooseUsbFolder(false)
+                SettingsEntry(R.drawable.ott_ic_data_setting, "网盘加歌",
+                    "扫描 OpenList 目录，支持只读网盘，不改变下载位置", "立即加歌") {
+                    if (openListBrowser.config().server.isBlank()) openListBrowser.show()
+                    else refreshLibraryImpl(Runnable {
+                        synchronized(browsePageCache) { browsePageCache.clear() }
+                        synchronized(browseCountCache) { browseCountCache.clear() }
+                        showSettingsSection(1, false)
+                        if (library.openListScanError == null) toast("网盘扫描完成")
+                    }, true)
+                },
+                SettingsEntry(R.drawable.ott_ic_data_setting, "U盘加歌", "扫描 U 盘歌曲目录", "立即加歌") {
+                    chooseUsbFolder(false)
                 },
                 SettingsEntry(R.drawable.ott_ic_data_setting, "网盘设置", "配置 OpenList 服务和歌曲保存目录", "设置") { openListBrowser.show() },
                 SettingsEntry(R.drawable.ott_ic_setting_storage_space, "歌曲保存位置",
@@ -9512,7 +9519,7 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("网络设置")
-            .setMessage("IP: " + ip + "\n手机遥控端口: 8765\n扫码连接手机点歌")
+            .setMessage("IP: " + ip + "\n手机遥控端口: ${remoteServer.port()}\n扫码连接手机点歌")
             .setPositiveButton("确定", null).create().showForTv(DialogInterface.BUTTON_POSITIVE)
     }
 

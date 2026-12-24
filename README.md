@@ -4,6 +4,23 @@
 
 <h1 align="center">麦动 KTV</h1>
 
+## 非官方测试分支
+
+基于原作者 **杨家三郎** 的 [麦动 KTV 3.0.4](https://gitee.com/yangyachao-X/maidong-ktv) 修改。保留原作者署名及[原许可](./LICENSE)，仅供个人非商用学习和交流，免费开放源码。
+
+- i歌霸分段下载遇到明确的临时链接过期时，合并并发刷新，每次下载最多刷新三轮。媒体服务器普通 403 会停止并提示检查权限。
+- YC 索引返回 404、410 或遇到临时网络错误时，再向原接口取一次地址。校验通过才替换缓存，切换失败时保留当前曲库。服务端持续拒绝或缺少索引时，客户端无法保证恢复。
+- 「设置 → 数据设置 → 网盘加歌」可单独扫描 OpenList。只读目录请把「歌曲保存位置」留在本地，将有权使用的文件直接放到存储设备后重新扫描。
+- 电视测试版使用独立包名 `com.local.ktv.qa`、本机目录 `MaidongKTV-QA` 和手机端口 8876–8886，账号需单独登录。测试版不自动更新，建议仅在可信局域网使用。
+
+使用 JDK 21、Android SDK 35 和 NDK 27.0.12077973 在仓库根目录运行以下命令。preview 以本机调试密钥签名，关闭调试且不打包 debug 测试页面。
+
+```sh
+bash gradlew -Pandroid.useAndroidX=true :app:testPreviewUnitTest :app:assemblePreview
+```
+
+## 原版说明
+
 <p align="center">面向 Android TV 点歌的 KTV 应用</p>
 
 <p align="center">遥控器与手机点歌 · i歌霸与 YC 曲库 · 本地、U 盘及网盘播放</p>

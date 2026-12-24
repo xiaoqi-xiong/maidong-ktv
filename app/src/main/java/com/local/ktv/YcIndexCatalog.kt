@@ -4,9 +4,6 @@ import android.content.Context
 import android.util.Log
 import com.local.ktv.player.YcDataSourceFactory
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 
 /*
@@ -39,14 +36,26 @@ class YcIndexCatalog(private val context: Context) : SongCatalog {
         idx = null
     }
 
-    /** 同版复用，新版完整解析并落盘后才替换当前索引。 */
+    /**
+     * 同版复用，新版完整解析并落盘后才替换当前索引。
+     * 未登录返回 false；版本/地址/下载/校验/写盘失败抛 [YcIndexLoadException]（消息可直接展示），
+     * 失败时当前内存索引与已有缓存文件均保持不变。
+     */
     fun refresh(): Boolean {
         if (!YcAccount.loggedIn) return false
-        val nextVersion = YcAccount.songDbVersion()
-        if (nextVersion.isEmpty()) return false
+        val nextVersion = try {
+            YcAccount.songDbVersion()
+        } catch (e: java.io.IOException) {
+            throw YcIndexLoadException(YcIndexLoadException.Stage.VERSION, retryable = true,
+                causeType = e.javaClass.simpleName).also { Log.w(TAG, "YC 索引失败：${it.logSummary()}") }
+        }
+        if (nextVersion.isEmpty()) {
+            throw YcIndexLoadException(YcIndexLoadException.Stage.VERSION, retryable = true)
+                .also { Log.w(TAG, "YC 索引失败：${it.logSummary()}") }
+        }
         if (idx != null && version == nextVersion) return true
         val cache = YcSongIndex.cacheFile(context, nextVersion)
-        val loaded = YcSongIndex.load(cache) ?: downloadIndex(cache) ?: return false
+        val loaded = YcSongIndex.load(cache) ?: downloadIndex(cache)
         version = nextVersion
         idx = loaded
         onProgress?.invoke(100)
@@ -64,51 +73,22 @@ class YcIndexCatalog(private val context: Context) : SongCatalog {
 
     // ---------------- 索引下载 ----------------
 
-    private fun downloadIndex(target: File): YcSongIndex.Idx? {
-        val url = YcAccount.songIndexUrl()
-        if (url.isEmpty()) return null
-        val tmp = File.createTempFile("yc-index-", ".tmp", target.parentFile)
-        try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 120_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", YcDataSourceFactory.USER_AGENT)
-            }
-            try {
-                val total = conn.contentLengthLong
-                var downloaded = 0L
-                var reported = -1
-                conn.inputStream.use { input ->
-                    FileOutputStream(tmp).use { out ->
-                        val buffer = ByteArray(1 shl 18)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count == -1) break
-                            out.write(buffer, 0, count)
-                            downloaded += count
-                            if (total > 0) {
-                                val progress = ((downloaded * 100) / total).toInt().coerceAtMost(99)
-                                if (progress != reported) {
-                                    reported = progress
-                                    onProgress?.invoke(progress)
-                                }
-                            }
-                        }
-                    }
-                }
-                check(total < 0 || total == downloaded) { "YC 索引下载不完整" }
-            } finally {
-                conn.disconnect()
-            }
-            val loaded = YcSongIndex.load(tmp) ?: return null
-            check(tmp.renameTo(target)) { "无法保存 YC 曲库索引" }
-            return loaded
-        } catch (e: Exception) {
-            Log.w(TAG, "索引下载失败", e)
-            return null
-        } finally {
-            tmp.delete()
+    /**
+     * 每次尝试都经官方 GET_SONG_INDEX_URL 重新取最新地址；404/410/临时网络错误最多额外重试 1 次。
+     * 日志只记阶段与状态码，绝不输出直链。
+     */
+    private fun downloadIndex(target: File): YcSongIndex.Idx {
+        val downloader = YcIndexDownloader(
+            resolveUrl = { YcAccount.songIndexUrl() },
+            transport = HttpYcIndexTransport(YcDataSourceFactory.USER_AGENT),
+            verify = { file -> YcSongIndex.load(file) },
+            onProgress = { value -> onProgress?.invoke(value) },
+        )
+        return try {
+            downloader.download(target)
+        } catch (e: YcIndexLoadException) {
+            Log.w(TAG, "YC 索引失败：${e.logSummary()}")
+            throw e
         }
     }
 

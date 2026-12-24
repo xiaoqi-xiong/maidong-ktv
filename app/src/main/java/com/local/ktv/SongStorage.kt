@@ -21,7 +21,7 @@ internal object SongStorage {
     @Volatile var automaticCleanup = true
     @Volatile var usbScanError: String? = null
     private val resolver get() = KtvApplication.getInstance().contentResolver
-    private const val USB_CACHE = "MaidongKTV-downloads"
+    private val USB_CACHE = if (AppPaths.isTestApp) "MaidongKTV-QA-downloads" else "MaidongKTV-downloads"
     private const val EXTERNAL_PROVIDER = "com.android.externalstorage.documents"
     private val columns = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,

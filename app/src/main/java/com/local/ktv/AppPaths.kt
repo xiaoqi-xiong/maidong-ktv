@@ -5,6 +5,8 @@ import java.io.File
 
 /** The only external-storage namespace used by the fresh Maidong KTV app. */
 object AppPaths {
+    val isTestApp = BuildConfig.APPLICATION_ID.endsWith(".qa")
+
     val root: File by lazy {
         val primary = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
         primary?.let(::writableAppDirectory)?.let { return@lazy it }
@@ -21,7 +23,7 @@ object AppPaths {
 
     private fun writableAppDirectory(volume: File): File? = runCatching {
         if (!volume.isDirectory) return@runCatching null
-        val directory = File(volume, "MaidongKTV")
+        val directory = File(volume, if (AppPaths.isTestApp) "MaidongKTV-QA" else "MaidongKTV")
         if (!directory.isDirectory && !directory.mkdir()) return@runCatching null
         val probe = File.createTempFile(".maidong-write-", ".tmp", directory)
         try {

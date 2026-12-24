@@ -58,7 +58,8 @@ class LocalRemoteServer(private val context: Context) {
         }
         if (pool.isShutdown) pool = Executors.newCachedThreadPool()
         var candidate: ServerSocket? = null
-        for (port in 8765..8775) {
+        val ports = if (AppPaths.isTestApp) 8876..8886 else 8765..8775
+        for (port in ports) {
             try {
                 candidate = ServerSocket().apply {
                     reuseAddress = true
@@ -70,7 +71,7 @@ class LocalRemoteServer(private val context: Context) {
             }
         }
         if (candidate == null) {
-            lastError = "端口 8765–8775 均被占用"
+            lastError = "端口 " + ports.first + "–" + ports.last + " 均被占用"
             return false
         }
         val listener = candidate
